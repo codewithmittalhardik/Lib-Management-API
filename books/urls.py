@@ -3,7 +3,8 @@ from django.urls import path
 from .views import (
     BookViewSet,
     BorrowRecordViewSet,
-    UserBorrowHistoryView
+    UserBorrowHistoryView,
+    AdminDashboardStatsView
 )
 
 router = DefaultRouter()
@@ -15,6 +16,12 @@ urlpatterns = [
         'borrow/user/<int:user_id>/',
         UserBorrowHistoryView.as_view(),
         name='user-borrow-history'
+    ),
+
+    path(
+        'admin/stats/',
+        AdminDashboardStatsView.as_view(),
+        name='admin-dashboard-stats'
     ),
 ]
 

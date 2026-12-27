@@ -1,24 +1,29 @@
+
 from django.utils import timezone
 from django.db import transaction
 from django.http import Http404
+from django.contrib.auth import get_user_model
+
 from rest_framework import filters, serializers, status
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
+from rest_framework.views import APIView
 from rest_framework.viewsets import ModelViewSet
 from rest_framework.permissions import IsAuthenticated, IsAdminUser
 from rest_framework.generics import ListAPIView
 
-from .permission import IsLibrarianOrReadOnly
 from django_filters.rest_framework import DjangoFilterBackend
 
-
+from .permission import IsLibrarianOrReadOnly
 from .models import Book, BorrowRecord
 from .serializers import BookSerializer, BorrowRecordSerializer
-
 from .pagination import BookPagination
 
-# Create your views here.
+
+User = get_user_model()
+
+
 class BookViewSet(ModelViewSet):
     queryset = Book.objects.all()
     serializer_class = BookSerializer
@@ -48,7 +53,9 @@ class BorrowRecordViewSet(ModelViewSet):
     permission_classes = [IsAuthenticated]
     pagination_class = None
 
-    http_method_names = ['get', 'post', 'patch', 'put', 'delete', 'head', 'options']
+    http_method_names = [
+        'get', 'post', 'patch', 'put', 'delete', 'head', 'options'
+    ]
 
     def get_queryset(self):
         if self.request.user.is_staff:
@@ -109,7 +116,9 @@ class BorrowRecordViewSet(ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        book = Book.objects.select_for_update().get(id=record.book_id)
+        book = Book.objects.select_for_update().get(
+            id=record.book_id
+        )
 
         record.status = 'returned'
         record.return_date = timezone.now().date()
@@ -118,7 +127,10 @@ class BorrowRecordViewSet(ModelViewSet):
         book.is_available = True
         book.save()
 
-        return Response({"message": "Book returned successfully"})
+        return Response(
+            {"message": "Book returned successfully"}
+        )
+
 
 class UserBorrowHistoryView(ListAPIView):
     serializer_class = BorrowRecordSerializer
@@ -130,3 +142,28 @@ class UserBorrowHistoryView(ListAPIView):
         return BorrowRecord.objects.filter(
             user_id=uid
         ).select_related('user', 'book')
+
+
+class AdminDashboardStatsView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminUser]
+
+    def get(self, request):
+        data = {
+            "total_users": User.objects.count(),
+
+            "total_books": Book.objects.count(),
+
+            "available_books": Book.objects.filter(
+                is_available=True
+            ).count(),
+
+            "borrowed_books": BorrowRecord.objects.filter(
+                status="borrowed"
+            ).count(),
+
+            "returned_books": BorrowRecord.objects.filter(
+                status="returned"
+            ).count()
+        }
+
+        return Response(data)
