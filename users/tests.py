@@ -1,6 +1,11 @@
+import shutil
+import tempfile
+
 from django.core import mail
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.contrib.auth.models import User
 from django.contrib.auth.tokens import PasswordResetTokenGenerator
+from django.test import override_settings
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 from rest_framework import status
@@ -169,3 +174,136 @@ class UserAPITest(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         user.refresh_from_db()
         self.assertTrue(user.check_password('Fresh-Password-987'))
+
+    def test_profile_image_can_be_cleared_and_deletes_old_file(self):
+        temp_media = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, temp_media, ignore_errors=True)
+
+        gif_bytes = (
+            b'GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00'
+            b'\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00'
+            b'\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;'
+        )
+        uploaded = SimpleUploadedFile(
+            'avatar.gif',
+            gif_bytes,
+            content_type='image/gif',
+        )
+
+        with override_settings(MEDIA_ROOT=temp_media):
+            user = User.objects.create_user(
+                username='photouser',
+                password='Password-123',
+            )
+            profile = Profile.objects.create(user=user, image=uploaded)
+            old_name = profile.image.name
+            self.assertTrue(profile.image.storage.exists(old_name))
+
+            self.client.force_authenticate(user=user)
+            response = self.client.patch(
+                '/api/users/profile/',
+                {'image': None},
+                format='json',
+            )
+
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assertIsNone(response.data['image'])
+            profile.refresh_from_db()
+            self.assertFalse(profile.image)
+            self.assertFalse(profile.image.storage.exists(old_name))
+
+    def test_profile_includes_readonly_user_details_and_student_id(self):
+        user = User.objects.create_user(
+            username='student_jane',
+            email='jane@example.com',
+            first_name='Jane',
+            last_name='Doe',
+            password='Password-123',
+        )
+        self.client.force_authenticate(user=user)
+
+        get_res = self.client.get('/api/users/profile/')
+        self.assertEqual(get_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            get_res.data['user'],
+            {
+                'id': user.id,
+                'username': 'student_jane',
+                'email': 'jane@example.com',
+                'first_name': 'Jane',
+                'last_name': 'Doe',
+            },
+        )
+        self.assertEqual(get_res.data['student_id'], f'STU-{user.id:04d}')
+
+        patch_res = self.client.patch(
+            '/api/users/profile/',
+            {
+                'user': {'username': 'hacked', 'email': 'hacked@example.com'},
+                'student_id': 'STU-9999',
+                'phone': '9876543210',
+            },
+            format='json',
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        user.refresh_from_db()
+        self.assertEqual(user.username, 'student_jane')
+        self.assertEqual(patch_res.data['user']['username'], 'student_jane')
+        self.assertEqual(patch_res.data['student_id'], f'STU-{user.id:04d}')
+        self.assertEqual(patch_res.data['phone'], '9876543210')
+
+    def test_profile_image_can_be_cleared_via_multipart_and_replaced(self):
+        temp_media = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, temp_media, ignore_errors=True)
+
+        gif_bytes = (
+            b'GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00'
+            b'\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00'
+            b'\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;'
+        )
+        first_image = SimpleUploadedFile(
+            'first.gif',
+            gif_bytes,
+            content_type='image/gif',
+        )
+        second_image = SimpleUploadedFile(
+            'second.gif',
+            gif_bytes,
+            content_type='image/gif',
+        )
+
+        with override_settings(MEDIA_ROOT=temp_media):
+            user = User.objects.create_user(
+                username='multipart_user',
+                password='Password-123',
+            )
+            profile = Profile.objects.create(user=user, image=first_image)
+            first_name = profile.image.name
+            self.assertTrue(profile.image.storage.exists(first_name))
+
+            self.client.force_authenticate(user=user)
+
+            # Replace image via multipart
+            replace_res = self.client.patch(
+                '/api/users/profile/',
+                {'image': second_image},
+                format='multipart',
+            )
+            self.assertEqual(replace_res.status_code, status.HTTP_200_OK)
+            profile.refresh_from_db()
+            second_name = profile.image.name
+            self.assertNotEqual(second_name, first_name)
+            self.assertFalse(profile.image.storage.exists(first_name))
+            self.assertTrue(profile.image.storage.exists(second_name))
+
+            # Clear image via multipart with empty string
+            clear_res = self.client.patch(
+                '/api/users/profile/',
+                {'image': ''},
+                format='multipart',
+            )
+            self.assertEqual(clear_res.status_code, status.HTTP_200_OK)
+            self.assertIsNone(clear_res.data['image'])
+            profile.refresh_from_db()
+            self.assertFalse(profile.image)
+            self.assertFalse(profile.image.storage.exists(second_name))

@@ -26,20 +26,49 @@ class RegisterSerializer(serializers.ModelSerializer):
         )
         return user
 
+class ProfileUserSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = User
+        fields = [
+            'id',
+            'username',
+            'email',
+            'first_name',
+            'last_name',
+        ]
+        read_only_fields = fields
+
+
 class ProfileSerializer(serializers.ModelSerializer):
+    user = ProfileUserSerializer(read_only=True)
+    student_id = serializers.SerializerMethodField()
+    image = serializers.ImageField(allow_null=True, required=False)
 
     class Meta:
         model = Profile
         fields = [
             'id',
             'user',
+            'student_id',
             'phone',
             'address',
             'date_of_birth',
             'image'
         ]
 
-        read_only_fields = ['id', 'user']
+        read_only_fields = ['id', 'user', 'student_id']
+
+    def get_student_id(self, obj):
+        return f"STU-{obj.user_id:04d}"
+
+    def update(self, instance, validated_data):
+        if 'image' in validated_data:
+            new_image = validated_data.get('image')
+            old_image = instance.image
+            if old_image and (new_image is None or new_image != old_image):
+                old_image.delete(save=False)
+
+        return super().update(instance, validated_data)
 
 class ChangePasswordSerializer(serializers.Serializer):
 

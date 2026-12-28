@@ -11,6 +11,7 @@ class Book(models.Model):
     published_date = models.DateField()
     is_available = models.BooleanField(default=True)
     cover = models.ImageField(upload_to='book_covers/', null=True, blank=True)
+    image = models.ImageField(upload_to='books/', null=True, blank=True)
 
     def __str__(self):
         return self.title

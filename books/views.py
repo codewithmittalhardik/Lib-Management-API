@@ -1,4 +1,6 @@
 
+from datetime import timedelta
+
 from django.utils import timezone
 from django.db import transaction
 from django.http import Http404
@@ -12,6 +14,7 @@ from rest_framework.views import APIView
 from rest_framework.viewsets import ModelViewSet
 from rest_framework.permissions import IsAuthenticated, IsAdminUser
 from rest_framework.generics import ListAPIView
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 
 from django_filters.rest_framework import DjangoFilterBackend
 
@@ -28,6 +31,7 @@ class BookViewSet(ModelViewSet):
     queryset = Book.objects.all()
     serializer_class = BookSerializer
     permission_classes = [IsLibrarianOrReadOnly]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     filter_backends = [
         DjangoFilterBackend,
@@ -97,7 +101,14 @@ class BorrowRecordViewSet(ModelViewSet):
         book.is_available = False
         book.save()
 
-        serializer.save(user=user, book=book)
+        if not user.is_staff:
+            serializer.save(
+                user=user,
+                book=book,
+                due_date=timezone.localdate() + timedelta(days=10),
+            )
+        else:
+            serializer.save(user=user, book=book)
 
     @action(detail=True, methods=['post'])
     @transaction.atomic
