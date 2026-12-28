@@ -179,7 +179,7 @@ DEFAULT_FROM_EMAIL = 'library@example.com'
 
 CORS_ALLOWED_ORIGINS = [
     "http://localhost:5173",
-    "https://library-gilt-nine-61.vercel.app/"
+    "https://library-gilt-nine-61.vercel.app"
 ]
 
 CSRF_TRUSTED_ORIGINS = [
