@@ -1,7 +1,9 @@
+from django.shortcuts import get_object_or_404
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from .serializers import (
+    AdminSetPasswordSerializer,
     ChangePasswordSerializer,
     ProfileSerializer,
     RegisterSerializer,
@@ -198,3 +200,24 @@ class UserDetailView(RetrieveAPIView):
     queryset = User.objects.all()
     serializer_class = UserListSerializer
     permission_classes = [IsAuthenticated, IsAdminUser]
+
+class AdminSetPasswordView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminUser]
+    serializer_class = AdminSetPasswordSerializer
+
+    def post(self, request, pk):
+        target_user = get_object_or_404(User, pk=pk)
+        serializer = AdminSetPasswordSerializer(
+            data=request.data,
+            context={'target_user': target_user}
+        )
+        serializer.is_valid(raise_exception=True)
+
+        target_user.set_password(serializer.validated_data['new_password'])
+        target_user.save(update_fields=['password'])
+        Token.objects.filter(user=target_user).delete()
+
+        return Response(
+            {"message": "Password updated successfully"},
+            status=status.HTTP_200_OK
+        )

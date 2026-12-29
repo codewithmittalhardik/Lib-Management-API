@@ -206,3 +206,24 @@ class UserUpdateSerializer(serializers.ModelSerializer):
             'is_staff',
             'is_active'
         ]
+
+class AdminSetPasswordSerializer(serializers.Serializer):
+    new_password = serializers.CharField(required=True, write_only=True)
+    confirm_password = serializers.CharField(required=False, write_only=True)
+
+    def validate(self, data):
+        confirm = data.get('confirm_password')
+        if confirm is not None and data['new_password'] != confirm:
+            raise serializers.ValidationError(
+                {"confirm_password": "Passwords do not match"}
+            )
+
+        target_user = self.context.get('target_user')
+        try:
+            validate_password(data['new_password'], target_user)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(
+                {'new_password': list(exc.messages)}
+            )
+
+        return data

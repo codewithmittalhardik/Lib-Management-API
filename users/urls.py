@@ -15,4 +15,5 @@ urlpatterns = [
     path('admin/users/', views.UserListView.as_view(), name='admin-users'),
     path('admin/users/<int:pk>/', views.UserUpdateView.as_view(), name='admin-user-detail'),
     path('admin/users/<int:pk>/details/', views.UserDetailView.as_view(), name='admin-user-details'),
+    path('admin/users/<int:pk>/set-password/', views.AdminSetPasswordView.as_view(), name='admin-user-set-password'),
 ]

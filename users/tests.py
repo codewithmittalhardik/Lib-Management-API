@@ -307,3 +307,65 @@ class UserAPITest(APITestCase):
             profile.refresh_from_db()
             self.assertFalse(profile.image)
             self.assertFalse(profile.image.storage.exists(second_name))
+
+    def test_admin_can_set_user_password(self):
+        admin_user = User.objects.create_user(
+            username='admin_setter',
+            password='Admin-Password-123',
+            is_staff=True,
+        )
+        student = User.objects.create_user(
+            username='student_target',
+            password='Old-Password-123',
+            is_staff=False,
+        )
+
+        self.client.force_authenticate(user=admin_user)
+        res = self.client.post(
+            f'/api/users/admin/users/{student.id}/set-password/',
+            {'new_password': 'Reset-By-Admin-789'},
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        student.refresh_from_db()
+        self.assertTrue(student.check_password('Reset-By-Admin-789'))
+
+        mismatch = self.client.post(
+            f'/api/users/admin/users/{student.id}/set-password/',
+            {
+                'new_password': 'Reset-By-Admin-999',
+                'confirm_password': 'Different-Password-999',
+            },
+            format='json',
+        )
+        self.assertEqual(mismatch.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('confirm_password', mismatch.data['errors'])
+
+    def test_non_staff_cannot_use_admin_set_password(self):
+        student1 = User.objects.create_user(
+            username='student_one',
+            password='Password-123',
+            is_staff=False,
+        )
+        student2 = User.objects.create_user(
+            username='student_two',
+            password='Password-456',
+            is_staff=False,
+        )
+
+        res_unauth = self.client.post(
+            f'/api/users/admin/users/{student2.id}/set-password/',
+            {'new_password': 'Hacked-Password-999'},
+            format='json',
+        )
+        self.assertEqual(res_unauth.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        self.client.force_authenticate(user=student1)
+        res_forbidden = self.client.post(
+            f'/api/users/admin/users/{student2.id}/set-password/',
+            {'new_password': 'Hacked-Password-999'},
+            format='json',
+        )
+        self.assertEqual(res_forbidden.status_code, status.HTTP_403_FORBIDDEN)
+        student2.refresh_from_db()
+        self.assertTrue(student2.check_password('Password-456'))
