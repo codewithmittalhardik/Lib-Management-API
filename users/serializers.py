@@ -2,12 +2,14 @@ from rest_framework import serializers
 from django.contrib.auth import get_user_model
 from rest_framework_simplejwt.tokens import RefreshToken
 from django.contrib.auth.password_validation import validate_password
+from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from django.contrib.auth.tokens import PasswordResetTokenGenerator
 from django.utils.http import urlsafe_base64_decode
 from .models import Profile
+from .oauth import unsign_onboarding_token, validate_redirect_uri
 
 User = get_user_model()
 
@@ -226,4 +228,51 @@ class AdminSetPasswordSerializer(serializers.Serializer):
                 {'new_password': list(exc.messages)}
             )
 
+        return data
+
+
+class OAuthExchangeSerializer(serializers.Serializer):
+    code = serializers.CharField(required=True, allow_blank=False, trim_whitespace=True)
+    redirect_uri = serializers.CharField(required=True, allow_blank=False, trim_whitespace=True)
+
+    def validate_redirect_uri(self, value):
+        return validate_redirect_uri(value)
+
+
+class OAuthCompleteSerializer(serializers.Serializer):
+    onboarding_token = serializers.CharField(required=True, allow_blank=False)
+    username = serializers.CharField(required=True, allow_blank=False, trim_whitespace=True)
+
+    def validate_username(self, value):
+        username = value.strip()
+        if len(username) < 3:
+            raise serializers.ValidationError(
+                "Username must be at least 3 characters long."
+            )
+        if len(username) > 150:
+            raise serializers.ValidationError(
+                "Username must be 150 characters or fewer."
+            )
+
+        validator = UnicodeUsernameValidator()
+        try:
+            validator(username)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(list(exc.messages))
+
+        if User.objects.filter(username__iexact=username).exists():
+            raise serializers.ValidationError(
+                "A user with that username already exists."
+            )
+
+        return username
+
+    def validate(self, data):
+        oauth_data = unsign_onboarding_token(data['onboarding_token'])
+        required_keys = ('provider', 'provider_uid', 'email')
+        if not isinstance(oauth_data, dict) or not all(oauth_data.get(k) for k in required_keys):
+            raise serializers.ValidationError(
+                {"onboarding_token": ["Invalid onboarding token payload."]}
+            )
+        data['oauth_data'] = oauth_data
         return data

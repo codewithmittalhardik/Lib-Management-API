@@ -1,5 +1,7 @@
+import json
 import shutil
 import tempfile
+from unittest.mock import MagicMock, patch
 
 from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -12,7 +14,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 from rest_framework.authtoken.models import Token
 
-from .models import Profile
+from .models import Profile, SocialAccount
 
 
 class UserAPITest(APITestCase):
@@ -369,3 +371,233 @@ class UserAPITest(APITestCase):
         self.assertEqual(res_forbidden.status_code, status.HTTP_403_FORBIDDEN)
         student2.refresh_from_db()
         self.assertTrue(student2.check_password('Password-456'))
+
+    def _mock_urlopen_json(self, responses):
+        side_effects = []
+        for payload in responses:
+            mock_resp = MagicMock()
+            mock_resp.read.return_value = json.dumps(payload).encode('utf-8')
+            mock_resp.__enter__.return_value = mock_resp
+            mock_resp.__exit__.return_value = False
+            side_effects.append(mock_resp)
+        return side_effects
+
+    @override_settings(
+        GOOGLE_CLIENT_ID='google-id',
+        GOOGLE_CLIENT_SECRET='google-secret',
+        ALLOWED_REDIRECT_ORIGINS=['http://localhost:5173'],
+    )
+    def test_google_oauth_onboarding_and_subsequent_login(self):
+        first_responses = self._mock_urlopen_json([
+            {'access_token': 'google-access-token'},
+            {
+                'sub': 'google-uid-123',
+                'email': 'alice.reader@example.com',
+                'email_verified': True,
+                'given_name': 'Alice',
+                'family_name': 'Reader',
+            },
+        ])
+
+        with patch('users.oauth.urllib.request.urlopen', side_effect=first_responses):
+            res = self.client.post(
+                '/api/users/oauth/google/',
+                {
+                    'code': 'auth-code-123',
+                    'redirect_uri': 'http://localhost:5173/oauth/callback',
+                },
+                format='json',
+            )
+
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertTrue(res.data['needs_username'])
+        self.assertEqual(res.data['email'], 'alice.reader@example.com')
+        self.assertEqual(res.data['first_name'], 'Alice')
+        self.assertEqual(res.data['last_name'], 'Reader')
+        self.assertEqual(res.data['provider'], 'google')
+        self.assertTrue(res.data['suggested_username'])
+        onboarding_token = res.data['onboarding_token']
+
+        # Complete onboarding with chosen username
+        complete_res = self.client.post(
+            '/api/users/oauth/complete/',
+            {
+                'onboarding_token': onboarding_token,
+                'username': '  alice_reads  ',
+            },
+            format='json',
+        )
+        self.assertEqual(complete_res.status_code, status.HTTP_201_CREATED)
+        self.assertIn('access', complete_res.data)
+        self.assertIn('refresh', complete_res.data)
+        self.assertFalse(complete_res.data['is_staff'])
+
+        created_user = User.objects.get(username='alice_reads')
+        self.assertFalse(created_user.has_usable_password())
+        self.assertEqual(created_user.email, 'alice.reader@example.com')
+        self.assertTrue(
+            SocialAccount.objects.filter(
+                user=created_user,
+                provider='google',
+                provider_uid='google-uid-123',
+            ).exists()
+        )
+
+        # Second login returns tokens directly without onboarding
+        second_responses = self._mock_urlopen_json([
+            {'access_token': 'google-access-token-2'},
+            {
+                'sub': 'google-uid-123',
+                'email': 'alice.reader@example.com',
+                'email_verified': True,
+                'given_name': 'Alice',
+                'family_name': 'Reader',
+            },
+        ])
+        with patch('users.oauth.urllib.request.urlopen', side_effect=second_responses):
+            login_res = self.client.post(
+                '/api/users/oauth/google/',
+                {
+                    'code': 'auth-code-456',
+                    'redirect_uri': 'http://localhost:5173/oauth/callback',
+                },
+                format='json',
+            )
+
+        self.assertEqual(login_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(login_res.data['needs_username'])
+        self.assertIn('access', login_res.data)
+        self.assertIn('refresh', login_res.data)
+
+    @override_settings(
+        GITHUB_CLIENT_ID='gh-id',
+        GITHUB_CLIENT_SECRET='gh-secret',
+        ALLOWED_REDIRECT_ORIGINS=['http://localhost:5173'],
+    )
+    def test_github_oauth_links_existing_user_by_verified_email(self):
+        existing = User.objects.create_user(
+            username='existing_gh',
+            email='DevUser@example.com',
+            password='Password-123',
+            is_staff=True,
+        )
+
+        gh_responses = self._mock_urlopen_json([
+            {'access_token': 'gh-token'},
+            {'id': 987654, 'login': 'devuser', 'name': 'Dev User'},
+            [
+                {'email': 'secondary@example.com', 'primary': False, 'verified': True},
+                {'email': 'devuser@example.com', 'primary': True, 'verified': True},
+            ],
+        ])
+
+        with patch('users.oauth.urllib.request.urlopen', side_effect=gh_responses):
+            res = self.client.post(
+                '/api/users/oauth/github/',
+                {
+                    'code': 'gh-code',
+                    'redirect_uri': 'http://localhost:5173/oauth/github',
+                },
+                format='json',
+            )
+
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertFalse(res.data['needs_username'])
+        self.assertTrue(res.data['is_staff'])
+        self.assertIn('access', res.data)
+        self.assertTrue(
+            SocialAccount.objects.filter(
+                user=existing,
+                provider='github',
+                provider_uid='987654',
+            ).exists()
+        )
+
+    @override_settings(
+        GOOGLE_CLIENT_ID='google-id',
+        GOOGLE_CLIENT_SECRET='google-secret',
+        ALLOWED_REDIRECT_ORIGINS=['http://localhost:5173'],
+    )
+    def test_oauth_rejects_disallowed_redirect_uri_and_unverified_email(self):
+        bad_redirect = self.client.post(
+            '/api/users/oauth/google/',
+            {
+                'code': 'auth-code',
+                'redirect_uri': 'https://evil.example.com/callback',
+            },
+            format='json',
+        )
+        self.assertEqual(bad_redirect.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('redirect_uri', bad_redirect.data['errors'])
+
+        unverified_responses = self._mock_urlopen_json([
+            {'access_token': 'google-access-token'},
+            {
+                'sub': 'google-unverified',
+                'email': 'unverified@example.com',
+                'email_verified': False,
+            },
+        ])
+        with patch('users.oauth.urllib.request.urlopen', side_effect=unverified_responses):
+            unverified_res = self.client.post(
+                '/api/users/oauth/google/',
+                {
+                    'code': 'auth-code',
+                    'redirect_uri': 'http://localhost:5173/callback',
+                },
+                format='json',
+            )
+        self.assertEqual(unverified_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('email', unverified_res.data['errors'])
+
+    def test_oauth_complete_validation_errors(self):
+        from users.oauth import sign_onboarding_payload
+
+        User.objects.create_user(username='TakenUser', email='taken@example.com')
+
+        token = sign_onboarding_payload({
+            'provider': 'google',
+            'provider_uid': 'uid-999',
+            'email': 'fresh@example.com',
+            'first_name': 'Fresh',
+            'last_name': 'User',
+        })
+
+        too_short = self.client.post(
+            '/api/users/oauth/complete/',
+            {'onboarding_token': token, 'username': 'ab'},
+            format='json',
+        )
+        self.assertEqual(too_short.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('username', too_short.data['errors'])
+
+        duplicate = self.client.post(
+            '/api/users/oauth/complete/',
+            {'onboarding_token': token, 'username': 'takenuser'},
+            format='json',
+        )
+        self.assertEqual(duplicate.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('username', duplicate.data['errors'])
+
+        bad_token = self.client.post(
+            '/api/users/oauth/complete/',
+            {'onboarding_token': 'tampered-token', 'username': 'validname'},
+            format='json',
+        )
+        self.assertEqual(bad_token.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('onboarding_token', bad_token.data['errors'])
+
+        existing_email_token = sign_onboarding_payload({
+            'provider': 'github',
+            'provider_uid': 'uid-existing-email',
+            'email': 'TAKEN@example.com',
+            'first_name': 'Dup',
+            'last_name': 'Email',
+        })
+        dup_email_res = self.client.post(
+            '/api/users/oauth/complete/',
+            {'onboarding_token': existing_email_token, 'username': 'brand_new_user'},
+            format='json',
+        )
+        self.assertEqual(dup_email_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('email', dup_email_res.data['errors'])

@@ -177,10 +177,34 @@ EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
 DEFAULT_FROM_EMAIL = 'library@example.com'
 
 
-CORS_ALLOWED_ORIGINS = [
+FRONTEND_URL = os.environ.get(
+    "FRONTEND_URL",
     "http://localhost:5173",
-    "https://library-gilt-nine-61.vercel.app"
+).rstrip("/")
+
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
+GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "")
+GITHUB_CLIENT_ID = os.environ.get("GITHUB_CLIENT_ID", "")
+GITHUB_CLIENT_SECRET = os.environ.get("GITHUB_CLIENT_SECRET", "")
+
+_extra_redirect_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.environ.get("ALLOWED_REDIRECT_ORIGINS", "").split(",")
+    if origin.strip()
 ]
+ALLOWED_REDIRECT_ORIGINS = list(dict.fromkeys([
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "https://library-gilt-nine-61.vercel.app",
+    FRONTEND_URL,
+    *_extra_redirect_origins,
+]))
+
+CORS_ALLOWED_ORIGINS = list(dict.fromkeys([
+    "http://localhost:5173",
+    "https://library-gilt-nine-61.vercel.app",
+    FRONTEND_URL,
+]))
 
 CSRF_TRUSTED_ORIGINS = [
     "https://*.onrender.com",

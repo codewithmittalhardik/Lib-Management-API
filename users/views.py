@@ -5,6 +5,8 @@ from rest_framework import status
 from .serializers import (
     AdminSetPasswordSerializer,
     ChangePasswordSerializer,
+    OAuthCompleteSerializer,
+    OAuthExchangeSerializer,
     ProfileSerializer,
     RegisterSerializer,
     MyTokenSerializer,
@@ -15,9 +17,12 @@ from .serializers import (
     UserListSerializer
 
 )
+from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView
 
 from django.contrib.auth import get_user_model
+from django.db import transaction
+from rest_framework import serializers as drf_serializers
 from rest_framework.generics import ListAPIView
 from rest_framework.permissions import IsAuthenticated, IsAdminUser, AllowAny
 
@@ -28,7 +33,12 @@ from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
  
 from rest_framework.generics import RetrieveUpdateAPIView, RetrieveAPIView
-from .models import Profile
+from .models import Profile, SocialAccount
+from .oauth import (
+    build_suggested_username,
+    exchange_oauth_code,
+    sign_onboarding_payload,
+)
 
 from django.contrib.auth import authenticate
 from rest_framework.authtoken.models import Token
@@ -221,3 +231,142 @@ class AdminSetPasswordView(APIView):
             {"message": "Password updated successfully"},
             status=status.HTTP_200_OK
         )
+
+
+def _issue_jwt_tokens(user):
+    refresh = RefreshToken.for_user(user)
+    return {
+        "access": str(refresh.access_token),
+        "refresh": str(refresh),
+        "is_staff": user.is_staff,
+    }
+
+
+class OAuthLoginView(APIView):
+    permission_classes = [AllowAny]
+    serializer_class = OAuthExchangeSerializer
+
+    def post(self, request, provider):
+        if provider not in ("google", "github"):
+            raise drf_serializers.ValidationError(
+                {"provider": ["Unsupported OAuth provider."]}
+            )
+
+        serializer = OAuthExchangeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        info = exchange_oauth_code(
+            provider=provider,
+            code=serializer.validated_data["code"],
+            redirect_uri=serializer.validated_data["redirect_uri"],
+        )
+
+        social = (
+            SocialAccount.objects.select_related("user")
+            .filter(provider=provider, provider_uid=info["provider_uid"])
+            .first()
+        )
+        if social:
+            if not social.user.is_active:
+                raise drf_serializers.ValidationError(
+                    {"detail": ["This account is inactive."]}
+                )
+            return Response(
+                {"needs_username": False, **_issue_jwt_tokens(social.user)},
+                status=status.HTTP_200_OK,
+            )
+
+        existing_user = User.objects.filter(email__iexact=info["email"]).first()
+        if existing_user:
+            if not existing_user.is_active:
+                raise drf_serializers.ValidationError(
+                    {"detail": ["This account is inactive."]}
+                )
+            SocialAccount.objects.create(
+                user=existing_user,
+                provider=provider,
+                provider_uid=info["provider_uid"],
+                email=info["email"],
+            )
+            return Response(
+                {"needs_username": False, **_issue_jwt_tokens(existing_user)},
+                status=status.HTTP_200_OK,
+            )
+
+        onboarding_payload = {
+            "provider": provider,
+            "provider_uid": info["provider_uid"],
+            "email": info["email"],
+            "first_name": info["first_name"],
+            "last_name": info["last_name"],
+        }
+        onboarding_token = sign_onboarding_payload(onboarding_payload)
+        suggested_username = build_suggested_username(
+            info["preferred_username"],
+            info["email"],
+        )
+
+        return Response(
+            {
+                "needs_username": True,
+                "onboarding_token": onboarding_token,
+                "email": info["email"],
+                "suggested_username": suggested_username,
+                "first_name": info["first_name"],
+                "last_name": info["last_name"],
+                "provider": provider,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class OAuthCompleteView(APIView):
+    permission_classes = [AllowAny]
+    serializer_class = OAuthCompleteSerializer
+
+    @transaction.atomic
+    def post(self, request):
+        serializer = OAuthCompleteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        oauth_data = serializer.validated_data["oauth_data"]
+        username = serializer.validated_data["username"]
+        provider = oauth_data["provider"]
+        provider_uid = oauth_data["provider_uid"]
+        email = oauth_data["email"]
+
+        if SocialAccount.objects.filter(
+            provider=provider,
+            provider_uid=provider_uid,
+        ).exists():
+            raise drf_serializers.ValidationError(
+                {"detail": ["This social account is already linked. Please sign in again."]}
+            )
+
+        if User.objects.filter(email__iexact=email).exists():
+            raise drf_serializers.ValidationError(
+                {"email": ["An account with this email already exists. Please sign in again."]}
+            )
+
+        if User.objects.filter(username__iexact=username).exists():
+            raise drf_serializers.ValidationError(
+                {"username": ["A user with that username already exists."]}
+            )
+
+        user = User(
+            username=username,
+            email=email,
+            first_name=oauth_data.get("first_name", ""),
+            last_name=oauth_data.get("last_name", ""),
+        )
+        user.set_unusable_password()
+        user.save()
+
+        SocialAccount.objects.create(
+            user=user,
+            provider=provider,
+            provider_uid=provider_uid,
+            email=email,
+        )
+
+        return Response(_issue_jwt_tokens(user), status=status.HTTP_201_CREATED)
